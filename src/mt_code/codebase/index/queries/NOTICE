@@ -1,0 +1,7 @@
+The *-tags.scm files in this directory are copied from aider
+(https://github.com/Aider-AI/aider, aider/queries/), licensed under the
+Apache License, Version 2.0. aider in turn derived many of them from the
+upstream tree-sitter grammar repositories, each under its own permissive license.
+
+Changes: files that do not compile against tree-sitter-language-pack 0.13 were
+removed (c_sharp, julia, ql). No query content was modified.
