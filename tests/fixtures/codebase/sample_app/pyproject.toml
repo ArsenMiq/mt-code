@@ -1,0 +1,7 @@
+[project]
+name = "sample-app"
+version = "0.1.0"
+dependencies = ["fastapi>=0.110", "langchain-core>=0.3", "openai>=1.0"]
+
+[project.scripts]
+sample-app = "sample_app.cli:main"
