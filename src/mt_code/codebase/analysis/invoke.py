@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from mt_code.codebase.models import FALLBACK_VERSION as FALLBACK_VERSION
 from mt_code.llm import (
     AIMessage,
     Chat,
@@ -34,7 +35,6 @@ log = get_logger("codebase.llm")
 
 SOURCE_BEGIN = "----- BEGIN UNTRUSTED TARGET SOURCE"
 SOURCE_END = "----- END UNTRUSTED TARGET SOURCE"
-FALLBACK_VERSION = "fallback-v1"
 
 
 class AnalysisError(RuntimeError):
