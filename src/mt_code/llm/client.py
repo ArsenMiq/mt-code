@@ -7,6 +7,7 @@ import json
 import urllib.error
 import urllib.request
 
+from mt_code.llm.errors import LLMHTTPError
 from mt_code.llm.messages import Message
 
 
@@ -56,7 +57,7 @@ class OpenAICompatClient:
                     data = json.loads(response.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:240]
-                raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
+                raise LLMHTTPError(exc.code, detail) from exc
             content = data["choices"][0]["message"].get("content")
             if not content:
                 raise RuntimeError(f"{self.model_id} returned no message content")

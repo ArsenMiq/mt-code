@@ -37,6 +37,8 @@ EntryPointKind = Literal[
     "program_main",
 ]
 Confidence = Literal["resolved", "name_match"]
+# ``Provenance.prompt_version`` of output built without a model reply.
+FALLBACK_VERSION = "fallback-v1"
 
 
 def _now() -> datetime:
@@ -219,6 +221,11 @@ class SegmentAnalysis(BaseModel):
     follow_up_refs: list[CodeRef] = Field(default_factory=list)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     provenance: Provenance
+
+    @property
+    def is_fallback(self) -> bool:
+        """True when the model gave no usable reply and this only describes structure."""
+        return self.provenance.prompt_version == FALLBACK_VERSION
 
 
 class ChangeSet(BaseModel):

@@ -19,6 +19,8 @@ Python indexing works without extras. `pip install mt-code[codebase]` adds
 tree-sitter, grep-ast, and watchfiles for other languages and evented
 watching.
 
+Runnable examples and a usage guide are in [`examples/`](../examples/README.md).
+
 ## CodebaseService
 
 | Method | Purpose |

@@ -87,6 +87,26 @@ def test_outline_and_context_view_fold_bodies(service):
     assert "lookup_order(text)" in view.text
 
 
+def test_outline_shows_the_signature_of_decorated_definitions(service, sample_repo):
+    (sample_repo / "src" / "sample_app" / "decorated.py").write_text(
+        "@register(\n"
+        '    name="Handler",\n'
+        ")\n"
+        "class Handler:\n"
+        '    @route("/run")\n'
+        "    @cached\n"
+        "    async def run(self) -> None:\n"
+        "        body = 1\n"
+    )
+    outline = service.outline("src/sample_app/decorated.py").text
+    for expected in ("@register(", "class Handler:", '@route("/run")', "async def run(self)"):
+        assert expected in outline
+    assert "body = 1" not in outline
+    view = service.context_view("src/sample_app/decorated.py", [8], pad=0).text
+    assert "class Handler:" in view and "async def run(self)" in view
+    assert "def lookup_order" in service.outline("src/sample_app/tools.py").text
+
+
 def test_changed_file_is_reindexed_on_read(service, sample_repo):
     service.ensure_index()
     target = sample_repo / "src" / "sample_app" / "utils.py"

@@ -21,7 +21,7 @@ from mt_code.codebase.index.store import IndexStore
 from mt_code.codebase.models import Claim, CodeRef, Provenance, SegmentAnalysis
 from mt_code.codebase.settings import CodebaseSettings
 from mt_code.llm import Chat
-from mt_code.logging import get_logger
+from mt_code.logging import get_logger, redact
 
 log = get_logger("codebase.segment")
 
@@ -90,6 +90,7 @@ def fallback_analysis(
     store: IndexStore,
     follow_ups: list[CodeRef],
     model: str,
+    reason: str,
 ) -> SegmentAnalysis:
     claims: list[Claim] = []
     for segment in segments:
@@ -109,8 +110,8 @@ def fallback_analysis(
     return SegmentAnalysis(
         question=question,
         answer=(
-            "No language model is configured, so this is a structural description of "
-            f"{labels}: {len(claims)} definitions found. Configure a model for a reasoned answer."
+            f"The model gave no usable answer ({reason}). This is only a structural description "
+            f"of {labels}: {len(claims)} definitions found."
         ),
         claims=claims,
         follow_up_refs=follow_ups[:10],
@@ -161,7 +162,8 @@ async def analyse_segments(
         )
     except AnalysisError as exc:
         log.warning("Segment analysis fell back: %s", exc)
-        return fallback_analysis(question, segments, store, follow_up_hints, mid), 0
+        reason = redact(" ".join(str(exc).removeprefix(f"{PROMPT}: ").split()))[:240]
+        return fallback_analysis(question, segments, store, follow_up_hints, mid, reason), 0
     resolver = RefResolver(store)
     dropped = 0
     claims: list[Claim] = []
