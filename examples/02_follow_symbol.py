@@ -51,11 +51,9 @@ def main() -> None:
                 print("The name matches more than one definition; pass path::Name to read one.")
                 return
 
-            print()
             print(lookup.result.ref.label())
             print(lookup.result.text.rstrip())
 
-            print()
             print("references:")
             edges = service.find_references(symbol)
             if not edges:
