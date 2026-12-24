@@ -16,13 +16,19 @@ from pydantic import BaseModel
 
 from mt_code.codebase.access.guard import CodeAccessError
 from mt_code.codebase.service import CodebaseService
+from mt_code.masking import mask_secrets
 
 
 def _dump(value: Any) -> Any:
+    """JSON-ready, with credentials masked: tool results go to the caller's model."""
     if isinstance(value, BaseModel):
-        return value.model_dump(mode="json")
+        value = value.model_dump(mode="json")
+    if isinstance(value, str):
+        return mask_secrets(value)
     if isinstance(value, list):
         return [_dump(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _dump(item) for key, item in value.items()}
     return value
 
 

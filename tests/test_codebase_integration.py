@@ -93,7 +93,8 @@ def test_cli_code_commands(sample_repo, tmp_path, monkeypatch, configured_llm):
         app,
         ["code", "ask", root, "Structure?", "-r", "src/sample_app/agent.py::build_prompt", "-y"],
     )
-    assert ask.exit_code == 0 and "confidence" in ask.output
+    # The stub model replies "{}", so this is the structural fallback, reported as a failure.
+    assert ask.exit_code == 1 and "confidence" in ask.output
 
     features = runner.invoke(app, ["code", "features", root])
     assert '"has_http_routes": true' in features.output

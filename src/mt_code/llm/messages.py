@@ -28,9 +28,19 @@ def AIMessage(content: str) -> ChatMessage:
     return Message(role="assistant", content=content)
 
 
+class ChatReply(Protocol):
+    """What a model returns: any object with the reply text in ``content``."""
+
+    @property
+    def content(self) -> str: ...
+
+
 class Chat(Protocol):
-    """Anything callers can use like a chat model."""
+    """Any chat model with an async ``ainvoke``.
 
-    def invoke(self, messages: Sequence[ChatMessage], **kwargs: Any) -> ChatMessage: ...
+    ``messages`` holds ``ChatMessage`` objects (``role`` and ``content``). It is typed
+    ``Any`` so a host application's model fits without importing this message class.
+    A ``model_id`` attribute, when present, names the model in provenance and cache keys.
+    """
 
-    async def ainvoke(self, messages: Sequence[ChatMessage], **kwargs: Any) -> ChatMessage: ...
+    async def ainvoke(self, messages: Sequence[Any], **kwargs: Any) -> ChatReply: ...

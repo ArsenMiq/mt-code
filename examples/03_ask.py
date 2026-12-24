@@ -1,28 +1,27 @@
-"""Ask a chat model about specific lines of code and get cited claims back.
+"""Ask a chat model about a repository and get cited claims back.
 
-Only the referenced code is sent as source, not the whole repository. A
-reference can be path::Symbol, path#L10-L20, path:10-20, or a path.
+Without --ref the service picks the most relevant definitions and the README.
+With --ref only that code is read. A reference can be path::Symbol,
+path#L10-L20, path:10-20, or a path.
 
     python examples/03_ask.py
     python examples/03_ask.py "What does this return?" --root /path/to/repo --ref src/a.py::Name
 
-Set MT_CODE_LLM_MODEL and OPENAI_API_KEY (or MT_CODE_LLM_API_KEY), or pass
---model openai:name. The script exits with status 1 if the model gives no answer.
+Set LLM_MODEL and OPENAI_API_KEY (or LLM_API_KEY), or pass --model openai:name. The script exits with status 1 if the model gives no answer.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
 from pathlib import Path
 
 from mt_code.codebase import CodeAccessError, CodebaseService
 from mt_code.llm import build_chat
+from mt_code.logging import configure as configure_logging
 
 SAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/codebase/sample_app"
-SAMPLE_REF = "src/sample_app/agent.py::SupportAgent.answer"
-DEFAULT_QUESTION = "What does this code do, and which helpers does it call?"
+DEFAULT_QUESTION = "What is this project, and what are its main parts?"
 
 
 def confirm(question: str) -> bool:
@@ -35,19 +34,16 @@ def confirm(question: str) -> bool:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     parser.add_argument("question", nargs="?", default=DEFAULT_QUESTION)
-    parser.add_argument("--ref", action="append", help="code to ask about (repeatable)")
+    parser.add_argument("--ref", action="append", help="read only this code (repeatable)")
     parser.add_argument("--root", type=Path, help="repository to read (default: bundled sample)")
-    parser.add_argument("--model", help="provider:name (default: MT_CODE_LLM_MODEL)")
+    parser.add_argument("--model", help="provider:name (default: LLM_MODEL)")
     parser.add_argument("--yes", action="store_true", help="send source without asking")
     parser.add_argument("--verbose", action="store_true", help="show indexing and model logs")
     args = parser.parse_args()
-    if args.root and not args.ref:
-        parser.error("--ref is required with --root")
-    refs = args.ref or [SAMPLE_REF]
     root = (args.root or SAMPLE).expanduser().resolve()
     if not root.is_dir():
         parser.error(f"not a directory: {root} (pass --root)")
-    logging.getLogger("mt_code").setLevel("INFO" if args.verbose else "WARNING")
+    configure_logging("INFO" if args.verbose else "WARNING")
 
     try:
         model = build_chat(args.model)
@@ -58,7 +54,10 @@ def main() -> None:
 
     with CodebaseService(root, model) as service:
         try:
-            analysis = asyncio.run(service.analyse(refs, args.question))
+            if args.ref:
+                analysis = asyncio.run(service.analyse(args.ref, args.question))
+            else:
+                analysis = asyncio.run(service.ask(args.question))
         except (CodeAccessError, RuntimeError) as exc:
             raise SystemExit(str(exc)) from exc
 

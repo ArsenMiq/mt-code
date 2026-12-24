@@ -30,7 +30,7 @@ from mt_code.codebase.models import (
     Provenance,
     WorkflowStep,
 )
-from mt_code.llm import Chat
+from mt_code.llm import Chat, PromptSource
 
 DIRECTORY_PROMPT = "codebase/directory_summary"
 ARCHITECTURE_PROMPT = "codebase/architecture"
@@ -145,6 +145,8 @@ async def summarize_directory(
     children: list[tuple[str, str]],
     *,
     brief: ProjectBrief,
+    prompts: PromptSource,
+    timeout_s: float,
     counter: CallCounter | None = None,
 ) -> DirectorySummary:
     draft = await invoke_structured(
@@ -158,6 +160,8 @@ async def summarize_directory(
         },
         DirectoryDraft,
         counter=counter,
+        timeout_s=timeout_s,
+        prompts=prompts,
     )
     return DirectorySummary(
         path=path,
@@ -165,7 +169,7 @@ async def summarize_directory(
         children=[child for child, _ in children],
         provenance=Provenance(
             model=model_id(model),
-            prompt_version=version_of(DIRECTORY_PROMPT),
+            prompt_version=version_of(DIRECTORY_PROMPT, prompts),
             source_hash=directory_source_hash(children),
         ),
     )
@@ -279,10 +283,18 @@ async def synthesize_architecture(
     directories: set[str],
     source_hash: str,
     resolver: RefResolver,
+    prompts: PromptSource,
+    timeout_s: float,
     counter: CallCounter | None = None,
 ) -> ArchitectureSummary:
     draft = await invoke_structured(
-        model, ARCHITECTURE_PROMPT, context, ArchitectureDraft, counter=counter
+        model,
+        ARCHITECTURE_PROMPT,
+        context,
+        ArchitectureDraft,
+        counter=counter,
+        timeout_s=timeout_s,
+        prompts=prompts,
     )
     return architecture_from_draft(
         draft,
@@ -291,7 +303,7 @@ async def synthesize_architecture(
         resolver=resolver,
         provenance=Provenance(
             model=model_id(model),
-            prompt_version=version_of(ARCHITECTURE_PROMPT),
+            prompt_version=version_of(ARCHITECTURE_PROMPT, prompts),
             source_hash=source_hash,
         ),
     )

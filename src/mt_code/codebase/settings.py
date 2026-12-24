@@ -40,6 +40,8 @@ class CodebaseSettings:
     # Directories beyond this many (ranked by the files they contain) get a
     # deterministic description instead of a model call.
     max_seed_dirs: int = 60
+    # Files a diagnosis reviews, one model call each.
+    max_diagnosis_areas: int = 12
     # Assessment grounding defaults this off and performs detailed LLM analysis
     # just in time. The standalone code-map CLI may opt in explicitly.
     seed_llm_enabled: bool = False
@@ -56,7 +58,7 @@ class CodebaseSettings:
     @classmethod
     def from_env(cls) -> CodebaseSettings:
         base = cls()
-        timeout_raw = _env("MT_CODE_LLM_TIMEOUT_S", "MONAT_CODEBASE_LLM_TIMEOUT_S")
+        timeout_raw = _env("MT_CODE_LLM_TIMEOUT_S", "LLM_TIMEOUT_S", "MONAT_CODEBASE_LLM_TIMEOUT_S")
         llm_timeout_s = float(timeout_raw) if timeout_raw else base.llm_timeout_s
         return replace(
             base,

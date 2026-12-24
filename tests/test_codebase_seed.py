@@ -150,7 +150,7 @@ async def test_artifacts_live_outside_the_root(service_factory, sample_repo, fak
     await service.seed()
     assert not service.storage_dir.is_relative_to(sample_repo)
     markdown = service.markdown_path.read_text()
-    for heading in ("## Project brief", "## Architecture", "## Coverage", "## Files"):
+    for heading in ("## Summary", "## Project brief", "## Coverage", "## Files"):
         assert heading in markdown
     data = json.loads((service.storage_dir / "resource_map.json").read_text())
     assert data["snapshot"]["id"] == service.resource_map().snapshot.id

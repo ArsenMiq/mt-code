@@ -21,7 +21,7 @@ from mt_code.codebase.analysis.invoke import (
 from mt_code.codebase.index.store import IndexStore
 from mt_code.codebase.models import ProjectBrief, Provenance
 from mt_code.codebase.settings import CodebaseSettings
-from mt_code.llm import Chat
+from mt_code.llm import Chat, PromptSource
 from mt_code.logging import get_logger
 
 log = get_logger("codebase.docs")
@@ -158,8 +158,9 @@ async def digest_docs(
     *,
     file_list: list[str],
     modules: list[str],
+    prompts: PromptSource,
+    timeout_s: float,
     counter: CallCounter | None = None,
-    timeout_s: float | None = None,
 ) -> tuple[ProjectBrief, bool]:
     """Return the brief and whether it came from the model (vs. the fallback)."""
     mid = model_id(model)
@@ -174,6 +175,7 @@ async def digest_docs(
             blocks=[(f"{d.path} ({d.kind})", d.text) for d in docs],
             counter=counter,
             timeout_s=timeout_s,
+            prompts=prompts,
         )
     except AnalysisError as exc:
         log.warning("Docs digest fell back to deterministic brief: %s", exc)
@@ -183,7 +185,9 @@ async def digest_docs(
             **draft.model_dump(),
             sources=[d.path for d in docs],
             provenance=Provenance(
-                model=mid, prompt_version=version_of(PROMPT), source_hash=docs_hash(docs)
+                model=mid,
+                prompt_version=version_of(PROMPT, prompts),
+                source_hash=docs_hash(docs),
             ),
         ),
         True,

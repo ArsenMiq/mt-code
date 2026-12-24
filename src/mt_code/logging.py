@@ -1,4 +1,9 @@
-"""Logging for mt-code. Credential-like substrings are redacted before emit."""
+"""Loggers for mt-code, all under ``mt_code``.
+
+Importing the package installs no output handler: records propagate to whatever the
+host application set up. Command-line programs call :func:`configure`, which writes to
+stderr and redacts credential-like substrings.
+"""
 
 from __future__ import annotations
 
@@ -23,6 +28,8 @@ _COLORS = {
 _RESET = "\033[0m"
 _CONFIGURED = False
 
+logging.getLogger("mt_code").addHandler(logging.NullHandler())
+
 
 def redact(text: str) -> str:
     for pat in _SECRET_PATTERNS:
@@ -38,6 +45,7 @@ class _ColorRedactFormatter(logging.Formatter):
 
 
 def configure(level: str = "INFO") -> None:
+    """Log to stderr. For programs, not for libraries that embed mt-code."""
     global _CONFIGURED
     if _CONFIGURED:
         return
@@ -53,5 +61,4 @@ def configure(level: str = "INFO") -> None:
 
 
 def get_logger(name: str) -> logging.Logger:
-    configure()
     return logging.getLogger(f"mt_code.{name}")

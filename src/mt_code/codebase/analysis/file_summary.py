@@ -26,7 +26,7 @@ from mt_code.codebase.models import (
     normalize_role,
 )
 from mt_code.codebase.settings import CodebaseSettings
-from mt_code.llm import Chat
+from mt_code.llm import Chat, PromptSource
 
 PROMPT = "codebase/file_summary"
 
@@ -123,6 +123,7 @@ async def summarize_file(
     imported: list[dict[str, Any]],
     file_list: list[str],
     settings: CodebaseSettings,
+    prompts: PromptSource,
     counter: CallCounter | None = None,
 ) -> FileSummary:
     mode, source = prompt_source(item, settings)
@@ -149,12 +150,13 @@ async def summarize_file(
         blocks=[(item.record.path, source)],
         counter=counter,
         timeout_s=settings.llm_timeout_s,
+        prompts=prompts,
     )
     return FileSummary(
         path=item.record.path,
         provenance=Provenance(
             model=model_id(model),
-            prompt_version=version_of(PROMPT),
+            prompt_version=version_of(PROMPT, prompts),
             source_hash=item.record.sha256,
         ),
         **draft.model_dump(),
