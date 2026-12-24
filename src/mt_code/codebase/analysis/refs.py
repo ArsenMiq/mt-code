@@ -13,6 +13,25 @@ from mt_code.codebase.models import CodeRef
 _INLINE_SPAN = re.compile(r"^(?P<path>.+?)(?:#L?|:)(?P<start>\d+)(?:\s*-\s*L?(?P<end>\d+))?$")
 
 
+def drop_contained(refs: list[CodeRef]) -> list[CodeRef]:
+    """Remove repeats and ranges that lie inside another, keeping the given order."""
+    kept: list[CodeRef] = []
+    for ref in refs:
+        if any(_contains(other, ref) for other in kept):
+            continue
+        kept = [other for other in kept if not _contains(ref, other)]
+        kept.append(ref)
+    return kept
+
+
+def _contains(outer: CodeRef, inner: CodeRef) -> bool:
+    return (
+        outer.path == inner.path
+        and outer.start_line <= inner.start_line
+        and inner.end_line <= outer.end_line
+    )
+
+
 class RefDraft(BaseModel):
     path: str
     start_line: int | None = None
@@ -42,7 +61,8 @@ class RefResolver:
         self._store = store
         self.invalid = 0
 
-    def resolve(self, draft: RefDraft) -> CodeRef | None:
+    def resolve(self, draft: RefDraft, *, whole_file: bool = True) -> CodeRef | None:
+        """``whole_file=False`` rejects a ref that names no line range or known symbol."""
         path = draft.path.strip().strip("`").removeprefix("./").lstrip("/")
         start, end = draft.start_line, draft.end_line
         inline = _INLINE_SPAN.match(path)
@@ -63,6 +83,9 @@ class RefResolver:
                     symbol = candidate.qualified_name
                     break
         if start is None:
+            if not whole_file:
+                self.invalid += 1
+                return None
             start, end = 1, total
         end = end if end is not None else start
         if start < 1 or start > total or end < start:
@@ -76,6 +99,6 @@ class RefResolver:
             symbol=symbol,
         )
 
-    def resolve_all(self, drafts: list[RefDraft]) -> list[CodeRef]:
-        resolved = [self.resolve(d) for d in drafts]
+    def resolve_all(self, drafts: list[RefDraft], *, whole_file: bool = True) -> list[CodeRef]:
+        resolved = [self.resolve(d, whole_file=whole_file) for d in drafts]
         return [ref for ref in resolved if ref is not None]

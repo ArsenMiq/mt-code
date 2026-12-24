@@ -18,13 +18,17 @@ from mt_code.codebase.access.search import CodeSearch
 from mt_code.codebase.analysis.docs_digest import collect_docs, fallback_brief
 from mt_code.codebase.analysis.file_summary import FileInput, fallback_summary, summarize_file
 from mt_code.codebase.analysis.invoke import (
+    FALLBACK_VERSION,
     AnalysisError,
     CallCounter,
     model_id,
     version_of,
 )
-from mt_code.codebase.analysis.refs import RefDraft, RefResolver
+from mt_code.codebase.analysis.narrative import diagnosis_narrative
+from mt_code.codebase.analysis.refs import RefDraft, RefResolver, drop_contained
 from mt_code.codebase.analysis.segment import analyse_segments, load_segments
+from mt_code.codebase.diagnosis.areas import Area, select_areas
+from mt_code.codebase.diagnosis.engine import run_diagnosis
 from mt_code.codebase.graph.entrypoints import detect_entrypoints
 from mt_code.codebase.graph.ranking import matches_terms, rank_codebase, term_stems
 from mt_code.codebase.graph.repomap import render_repo_map
@@ -35,25 +39,27 @@ from mt_code.codebase.models import (
     CallEdge,
     ChangeSet,
     CodeRef,
+    DiagnosisReport,
     FileRecord,
     FileSummary,
     ProjectBrief,
     ReadResult,
     ResourceMap,
     SearchHit,
+    SeedEstimate,
     SegmentAnalysis,
     Symbol,
     SymbolLookup,
 )
 from mt_code.codebase.monitor.refresh import change_set, mark_stale
 from mt_code.codebase.monitor.watcher import watch_changes
-from mt_code.codebase.roadmap.builder import build_resource_map
-from mt_code.codebase.roadmap.render import render_markdown
+from mt_code.codebase.roadmap.builder import build_resource_map, estimate_seed
 from mt_code.codebase.settings import CodebaseSettings
 from mt_code.codebase.sources.base import RepoSource
 from mt_code.codebase.sources.local import LocalDirSource
-from mt_code.llm import Chat
+from mt_code.llm import DEFAULT_PROMPTS, Chat, PromptSource
 from mt_code.logging import get_logger
+from mt_code.reporting import render_diagnosis, render_diagram, render_markdown
 
 log = get_logger("codebase.service")
 
@@ -73,8 +79,9 @@ def storage_key(root: Path) -> str:
 class CodebaseService:
     """Index, summarize, read, analyse, and monitor one codebase.
 
-    The chat model is injected; ``analyse`` can override it per call. Nothing is
-    written inside the source root — state lives in ``storage_dir``.
+    The chat model is injected; ``analyse`` can override it per call. ``prompts``
+    replaces the built-in system prompts. Nothing is written inside the source
+    root — state lives in ``storage_dir``.
     """
 
     def __init__(
@@ -82,11 +89,14 @@ class CodebaseService:
         source: RepoSource | str | Path,
         model: Chat | None = None,
         settings: CodebaseSettings | None = None,
+        *,
+        prompts: PromptSource = DEFAULT_PROMPTS,
     ) -> None:
         self.source: RepoSource = (
             source if isinstance(source, RepoSource) else LocalDirSource(source)
         )
         self.model = model
+        self.prompts = prompts
         self.settings = settings or CodebaseSettings.from_env()
         self.storage_dir = self.settings.storage_dir / storage_key(self.source.root)
         if self.storage_dir.resolve().is_relative_to(self.source.root):
@@ -146,6 +156,11 @@ class CodebaseService:
             await asyncio.to_thread(self._refresh_index)
             return await build_resource_map(self, force=force)
 
+    def estimate_seed(self, *, force: bool = False) -> SeedEstimate:
+        """What ``seed`` would send to the model right now. Sends nothing."""
+        self.ensure_index()
+        return estimate_seed(self, force=force)
+
     async def refresh(self, *, resummarize: bool = True) -> ChangeSet:
         async with self._async_lock():
             changes = await asyncio.to_thread(self._refresh_index)
@@ -176,6 +191,9 @@ class CodebaseService:
             json.dumps(resource_map.model_dump(mode="json"), indent=2), encoding="utf-8"
         )
         self.markdown_path.write_text(markdown, encoding="utf-8")
+        self.markdown_path.with_suffix(".mmd").write_text(
+            render_diagram(resource_map), encoding="utf-8"
+        )
 
     @property
     def markdown_path(self) -> Path:
@@ -206,7 +224,7 @@ class CodebaseService:
             : self.settings.max_tree_entries
         ]
         mid = model_id(self.model)
-        version = version_of("codebase/file_summary")
+        version = version_of("codebase/file_summary", self.prompts)
         results: list[FileSummary] = []
         for raw in paths:
             loaded = self.guard.load(raw)
@@ -235,10 +253,13 @@ class CodebaseService:
                     imported=imported,
                     file_list=file_list,
                     settings=self.settings,
+                    prompts=self.prompts,
                 )
             except AnalysisError as exc:
+                # Not cached, so the next run asks the model again.
                 log.warning("Summary for %s fell back: %s", loaded.path, exc)
-                summary = fallback_summary(item, mid)
+                results.append(fallback_summary(item, mid))
+                continue
             self.store.put_summary(
                 "file",
                 loaded.path,
@@ -256,7 +277,10 @@ class CodebaseService:
         if resource_map is None or not summaries:
             return
         by_path = {f.path: f for f in resource_map.files}
-        by_path.update({s.path: s for s in summaries})
+        for summary in summaries:
+            # A structural fallback never replaces what the map already says.
+            if summary.provenance.prompt_version != FALLBACK_VERSION or summary.path not in by_path:
+                by_path[summary.path] = summary
         resource_map.files = [by_path[p] for p in sorted(by_path)]
         resource_map.skipped = [p for p in resource_map.skipped if p not in by_path]
         self.save_resource_map(resource_map, render_markdown(resource_map, self.source.root.name))
@@ -326,6 +350,8 @@ class CodebaseService:
             architecture_overview=resource_map.architecture.overview if resource_map else "",
             file_summaries=summaries,
             follow_up_hints=hints,
+            prompts=self.prompts,
+            timeout_s=self.settings.llm_timeout_s,
             counter=counter,
         )
         self.store.add_event(
@@ -341,6 +367,89 @@ class CodebaseService:
             },
         )
         return result
+
+    async def ask(self, question: str, *, k: int = 8, model: Chat | None = None) -> SegmentAnalysis:
+        """Answer a question about the repository, choosing the code to read.
+
+        Reads the ``k`` most relevant definitions and the README. Use ``analyse`` when
+        you already know which code the question is about.
+        """
+        refs = drop_contained(self.relevant_code(question, k=k))
+        readme = next(
+            (
+                doc.path
+                for doc in collect_docs(self.store, self.load_text, self.settings)
+                if doc.kind == "readme"
+            ),
+            None,
+        )
+        if readme and all(ref.path != readme for ref in refs):
+            refs.append(self.resolve_ref(readme))
+        if not refs:
+            raise CodeAccessError("No readable code or README was found to answer from")
+        return await self.analyse(list(refs), question, model)
+
+    # -- diagnosis ----------------------------------------------------------- #
+    def diagnosis_areas(self, limit: int | None = None) -> list[Area]:
+        """The code ``diagnose`` would review, riskiest first. Makes no model calls."""
+        self._refresh_index()
+        return select_areas(self, self.settings.max_diagnosis_areas if limit is None else limit)
+
+    async def diagnose(self, areas: list[Area] | None = None) -> DiagnosisReport:
+        """Review risky code and report problems, each citing the lines it is about.
+
+        Uses the stored resource map for context and builds one first if there is none.
+        The report is saved next to it as ``diagnosis.md``, ``.json``, and ``.mmd``.
+        """
+        if self.model is None:
+            raise CodeAccessError("diagnose requires a chat model")
+        if areas is None:
+            areas = await asyncio.to_thread(self.diagnosis_areas)
+        if not areas:
+            raise CodeAccessError("No source code was found to diagnose")
+        resource_map = self.resource_map() or await self.seed()
+        snapshot = self.store.latest_snapshot() or resource_map.snapshot
+        report = await run_diagnosis(
+            self.model,
+            areas,
+            store=self.store,
+            resource_map=resource_map,
+            snapshot=snapshot,
+            settings=self.settings,
+            prompts=self.prompts,
+        )
+        counter = CallCounter()
+        report.narrative = await diagnosis_narrative(
+            self.model,
+            report,
+            store=self.store,
+            prompts=self.prompts,
+            timeout_s=self.settings.llm_timeout_s,
+            counter=counter,
+        )
+        report.llm_calls += counter.calls
+        self.diagnosis_path.with_suffix(".json").write_text(
+            report.model_dump_json(indent=2), encoding="utf-8"
+        )
+        self.diagnosis_path.write_text(
+            render_diagnosis(report, self.source.root.name), encoding="utf-8"
+        )
+        self.diagnosis_path.with_suffix(".mmd").write_text(render_diagram(report), encoding="utf-8")
+        self.store.add_event(
+            "diagnosis",
+            {
+                "model": report.model,
+                "findings": len(report.findings),
+                "areas": len(report.areas),
+                "failed_areas": sum(1 for area in report.areas if area.error),
+                "llm_calls": report.llm_calls,
+            },
+        )
+        return report
+
+    @property
+    def diagnosis_path(self) -> Path:
+        return self.storage_dir / "diagnosis.md"
 
     # -- access passthroughs ------------------------------------------------- #
     def read_file(self, path: str) -> ReadResult:

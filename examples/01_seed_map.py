@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
 from pathlib import Path
 
 from mt_code.codebase import CodebaseService, CodebaseSettings
 from mt_code.llm import build_chat
+from mt_code.logging import configure as configure_logging
 
 SAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/codebase/sample_app"
 
@@ -32,7 +32,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     parser.add_argument("--root", type=Path, help="repository to index (default: bundled sample)")
     parser.add_argument("--summarize", action="store_true", help="write summaries with a model")
-    parser.add_argument("--model", help="provider:name (default: MT_CODE_LLM_MODEL)")
+    parser.add_argument("--model", help="provider:name (default: LLM_MODEL)")
     parser.add_argument("--yes", action="store_true", help="send source without asking")
     parser.add_argument("--verbose", action="store_true", help="show indexing and model logs")
     args = parser.parse_args()
@@ -41,7 +41,7 @@ def main() -> None:
     root = (args.root or SAMPLE).expanduser().resolve()
     if not root.is_dir():
         parser.error(f"not a directory: {root} (pass --root)")
-    logging.getLogger("mt_code").setLevel("INFO" if args.verbose else "WARNING")
+    configure_logging("INFO" if args.verbose else "WARNING")
 
     model = None
     settings = CodebaseSettings.from_env()

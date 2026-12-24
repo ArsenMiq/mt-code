@@ -37,6 +37,12 @@ EntryPointKind = Literal[
     "program_main",
 ]
 Confidence = Literal["resolved", "name_match"]
+Severity = Literal["critical", "high", "medium", "low", "info"]
+SEVERITIES: tuple[str, ...] = Severity.__args__  # type: ignore[attr-defined]
+Category = Literal[
+    "security", "correctness", "reliability", "performance", "maintainability", "other"
+]
+CATEGORIES: tuple[str, ...] = Category.__args__  # type: ignore[attr-defined]
 # ``Provenance.prompt_version`` of output built without a model reply.
 FALLBACK_VERSION = "fallback-v1"
 
@@ -185,6 +191,11 @@ class ArchitectureSummary(BaseModel):
     open_questions: list[str] = Field(default_factory=list)
     provenance: Provenance
 
+    @property
+    def is_fallback(self) -> bool:
+        """True when this was derived from the index, without a usable model reply."""
+        return self.provenance.prompt_version == FALLBACK_VERSION
+
 
 class Coverage(BaseModel):
     files_total: int = 0
@@ -198,6 +209,21 @@ class Coverage(BaseModel):
     llm_calls: int = 0
 
 
+class NarrativeSection(BaseModel):
+    title: str
+    text: str = ""
+    # Names of the facts to print under this section; see ``analysis.narrative``.
+    items: list[str] = Field(default_factory=list)
+
+
+class Narrative(BaseModel):
+    """A model's framing of a report. It orders facts; it never replaces them."""
+
+    summary: str
+    sections: list[NarrativeSection] = Field(default_factory=list)
+    provenance: Provenance
+
+
 class ResourceMap(BaseModel):
     snapshot: Snapshot
     brief: ProjectBrief
@@ -207,6 +233,9 @@ class ResourceMap(BaseModel):
     entrypoints: list[EntryPoint] = Field(default_factory=list)
     skipped: list[str] = Field(default_factory=list)
     coverage: Coverage = Field(default_factory=Coverage)
+    # Which repository files each file imports.
+    imports: dict[str, list[str]] = Field(default_factory=dict)
+    narrative: Narrative | None = None
 
 
 class Claim(BaseModel):
@@ -226,6 +255,53 @@ class SegmentAnalysis(BaseModel):
     def is_fallback(self) -> bool:
         """True when the model gave no usable reply and this only describes structure."""
         return self.provenance.prompt_version == FALLBACK_VERSION
+
+
+class Finding(BaseModel):
+    """One likely problem. ``refs`` is never empty and always points at reviewed code."""
+
+    title: str
+    severity: Severity
+    category: Category
+    description: str = ""
+    recommendation: str = ""
+    refs: list[CodeRef] = Field(min_length=1)
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class ReviewedArea(BaseModel):
+    path: str
+    reasons: list[str] = Field(default_factory=list)
+    refs: list[CodeRef] = Field(default_factory=list)
+    error: str | None = None
+
+
+class DiagnosisReport(BaseModel):
+    snapshot: Snapshot
+    model: str
+    prompt_version: str
+    created_at: datetime = Field(default_factory=_now)
+    purpose: str = ""
+    overview: str = ""
+    findings: list[Finding] = Field(default_factory=list)
+    areas: list[ReviewedArea] = Field(default_factory=list)
+    uncited_findings: int = 0
+    llm_calls: int = 0
+    narrative: Narrative | None = None
+
+    @property
+    def failed(self) -> bool:
+        """True when no area was reviewed, so an empty ``findings`` means nothing."""
+        return all(area.error for area in self.areas)
+
+
+class SeedEstimate(BaseModel):
+    """What a seed would send. ``tokens`` covers file summaries, the bulk of the input."""
+
+    files: int = 0
+    tokens: int = 0
+    cached: int = 0
+    skipped: int = 0
 
 
 class ChangeSet(BaseModel):

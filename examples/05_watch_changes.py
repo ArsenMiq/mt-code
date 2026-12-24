@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
 from pathlib import Path
 
 from mt_code.codebase import CodebaseService
+from mt_code.logging import configure as configure_logging
 
 SAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/codebase/sample_app"
 
@@ -46,7 +46,7 @@ def main() -> None:
     root = (args.root or SAMPLE).expanduser().resolve()
     if not root.is_dir():
         parser.error(f"not a directory: {root} (pass --root)")
-    logging.getLogger("mt_code").setLevel("INFO" if args.verbose else "WARNING")
+    configure_logging("INFO" if args.verbose else "WARNING")
 
     try:
         asyncio.run(watch(root, args.seconds))

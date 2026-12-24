@@ -20,7 +20,7 @@ from mt_code.codebase.analysis.synthesis import payload_hash
 from mt_code.codebase.index.store import IndexStore
 from mt_code.codebase.models import Claim, CodeRef, Provenance, SegmentAnalysis
 from mt_code.codebase.settings import CodebaseSettings
-from mt_code.llm import Chat
+from mt_code.llm import Chat, PromptSource
 from mt_code.logging import get_logger, redact
 
 log = get_logger("codebase.segment")
@@ -124,6 +124,33 @@ def fallback_analysis(
     )
 
 
+def cited_refs(
+    resolver: RefResolver, drafts: list[RefDraft], segments: list[Segment]
+) -> tuple[list[CodeRef], int]:
+    """Refs that point into ``segments``, and how many real ones pointed elsewhere.
+
+    A citation must name lines (or a symbol), and is cut to the lines that were shown.
+    """
+    refs: list[CodeRef] = []
+    outside = 0
+    for ref in resolver.resolve_all(drafts, whole_file=False):
+        shown = [s.ref for s in segments if ref.overlaps(s.ref)]
+        if not shown:
+            outside += 1
+            continue
+        best = max(
+            shown,
+            key=lambda s: min(s.end_line, ref.end_line) - max(s.start_line, ref.start_line),
+        )
+        start = max(best.start_line, ref.start_line)
+        end = min(best.end_line, ref.end_line)
+        if (start, end) != (ref.start_line, ref.end_line):
+            ref = ref.model_copy(update={"start_line": start, "end_line": end, "symbol": None})
+        if ref not in refs:
+            refs.append(ref)
+    return refs, outside
+
+
 async def analyse_segments(
     model: Chat,
     question: str,
@@ -134,6 +161,8 @@ async def analyse_segments(
     architecture_overview: str,
     file_summaries: dict[str, str],
     follow_up_hints: list[CodeRef],
+    prompts: PromptSource,
+    timeout_s: float,
     counter: CallCounter | None = None,
 ) -> tuple[SegmentAnalysis, int]:
     """Return the analysis and how many model-proposed refs were dropped."""
@@ -159,6 +188,8 @@ async def analyse_segments(
             SegmentDraft,
             blocks=[(s.ref.label(), s.view) for s in segments],
             counter=counter,
+            timeout_s=timeout_s,
+            prompts=prompts,
         )
     except AnalysisError as exc:
         log.warning("Segment analysis fell back: %s", exc)
@@ -168,12 +199,8 @@ async def analyse_segments(
     dropped = 0
     claims: list[Claim] = []
     for claim in draft.claims:
-        refs = []
-        for ref in resolver.resolve_all(claim.refs):
-            if any(ref.overlaps(segment.ref) for segment in segments):
-                refs.append(ref)
-            else:
-                dropped += 1
+        refs, outside = cited_refs(resolver, claim.refs, segments)
+        dropped += outside
         if refs:
             claims.append(Claim(statement=claim.statement, refs=refs))
     follow_ups = resolver.resolve_all(draft.follow_up_refs)
@@ -187,7 +214,7 @@ async def analyse_segments(
             confidence=draft.confidence,
             provenance=Provenance(
                 model=mid,
-                prompt_version=version_of(PROMPT),
+                prompt_version=version_of(PROMPT, prompts),
                 source_hash=_segments_hash(question, segments),
             ),
         ),

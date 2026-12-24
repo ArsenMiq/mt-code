@@ -1,52 +1,28 @@
-"""Classify chat-model failures so analysis can fall back without a traceback."""
+"""Describe chat-model failures for logs and messages, without a traceback."""
 
 from __future__ import annotations
 
-import urllib.error
+from mt_code.logging import redact
 
 
-class LLMHTTPError(RuntimeError):
-    """The model endpoint answered with an HTTP error status."""
+class StopAnalysis(Exception):
+    """Base for a host's own "stop now" errors, such as a spent budget.
 
-    def __init__(self, status: int, body: str) -> None:
-        super().__init__(f"HTTP {status}: {body}")
-        self.status = status
+    Raise a subclass from your model object and it reaches your code, instead of
+    being treated as a missing reply and replaced with static output.
+    """
 
 
 def describe_llm_error(exc: BaseException) -> tuple[str, str]:
-    """Return ``(category, detail)`` for operator-facing logs."""
-    if isinstance(exc, LLMHTTPError):
-        return "http_error", str(exc)
-    if isinstance(exc, TimeoutError):
-        return "timeout", "async wait limit exceeded"
-    if isinstance(exc, urllib.error.URLError):
-        return "unreachable", str(exc.reason) or "cannot reach server"
-    httpx = _httpx()
-    if httpx is not None:
-        if isinstance(exc, httpx.TimeoutException):
-            return "timeout", str(exc) or "HTTP client timeout"
-        if isinstance(exc, httpx.ConnectError):
-            return "unreachable", f"cannot reach server: {exc}"
-        if isinstance(exc, httpx.NetworkError):
-            return "unreachable", str(exc) or "network error"
-        if isinstance(exc, httpx.HTTPStatusError):
-            body = ""
-            try:
-                body = (exc.response.text or "")[:240]
-            except Exception:
-                pass
-            status = exc.response.status_code
-            return "http_error", f"HTTP {status}" + (f": {body}" if body else "")
-    return "response_error", str(exc)[:500]
-
-
-def is_transport_failure(category: str) -> bool:
-    return category in {"timeout", "unreachable", "http_error"}
-
-
-def _httpx() -> object | None:
-    try:
-        import httpx
-    except ImportError:
-        return None
-    return httpx
+    """Return ``(category, detail)``. Works with LiteLLM's errors and a host's own."""
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    detail = redact(" ".join(str(exc).split()))[:500]
+    # LiteLLM and OpenAI name their classes; checking names avoids importing either.
+    if isinstance(exc, TimeoutError) or names & {"Timeout", "APITimeoutError"}:
+        return "timeout", detail or "no reply in time"
+    if isinstance(exc, ConnectionError) or "APIConnectionError" in names:
+        return "unreachable", detail or "cannot reach server"
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return "http_error", f"HTTP {status}: {detail}"
+    return "response_error", detail

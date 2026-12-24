@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from mt_code.codebase import CodebaseService, CodebaseSettings
-from mt_code.llm import Chat, ChatMessage
+from mt_code.llm import AIMessage, Chat, ChatMessage
 
 FIXTURE = Path(__file__).parent / "fixtures" / "codebase" / "sample_app"
 
@@ -163,6 +163,14 @@ class FakeCodeModel:
         }
 
     @staticmethod
+    def _report(context: dict, human: str) -> dict:
+        del human
+        return {
+            "summary": "Fake report summary.",
+            "sections": [{"title": "Start here", "text": "Fake intro.", "items": context["items"]}],
+        }
+
+    @staticmethod
     def _segment_analysis(context: dict, human: str) -> dict:
         del human
         segment = context["segments"][0]
@@ -199,18 +207,21 @@ def fake_model() -> FakeCodeModel:
 @pytest.fixture
 def configured_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     """Point the CLI at a model whose replies are empty JSON, with no network."""
-    from mt_code.llm.client import OpenAICompatClient
+    from mt_code.llm import LLM
 
-    async def complete(self, messages, **kwargs):
+    async def ainvoke(self, messages, **kwargs):
         del self, messages, kwargs
-        return "{}"
+        return AIMessage("{}")
 
-    monkeypatch.setattr(OpenAICompatClient, "complete", complete)
+    monkeypatch.setattr(LLM, "ainvoke", ainvoke)
     monkeypatch.setenv("MT_CODE_LLM_PROVIDER", "openai")
     monkeypatch.setenv("MT_CODE_LLM_MODEL", "test-model")
     for key in (
         "MT_CODE_LLM_API_KEY",
         "MT_CODE_LLM_BASE_URL",
+        "LLM_API_KEY",
+        "LLM_BASE_URL",
+        "LLM_TIMEOUT_S",
         "MONAT_LLM_API_KEY",
         "MONAT_LLM_BASE_URL",
         "MONAT_LLM_MODEL",

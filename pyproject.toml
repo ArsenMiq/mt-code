@@ -1,7 +1,7 @@
 [project]
 name = "mt-code"
-version = "0.1.0"
-description = "Read-only code analysis tools split out of Monat"
+version = "0.2.0"
+description = "Analyze, diagnose, and question a code repository without modifying it"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
 license = { text = "MIT" }
@@ -11,10 +11,12 @@ dependencies = [
     "pathspec>=0.12",
     "typer>=0.12",
     "rich>=13",
+    # Pinned: releases 1.82.7 and 1.82.8 on PyPI carried credential-stealing code.
+    "litellm==1.114.2",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.8"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.8", "mypy>=1.13"]
 codebase = [
     "grep-ast>=0.9,<0.10",
     "tree-sitter>=0.25",
@@ -37,6 +39,11 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.mypy]
+python_version = "3.13"
+ignore_missing_imports = true
+files = ["src", "examples"]
 
 [tool.ruff]
 line-length = 100
