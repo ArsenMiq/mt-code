@@ -102,3 +102,9 @@ class RefResolver:
     def resolve_all(self, drafts: list[RefDraft], *, whole_file: bool = True) -> list[CodeRef]:
         resolved = [self.resolve(d, whole_file=whole_file) for d in drafts]
         return [ref for ref in resolved if ref is not None]
+
+
+def cited(text: str, refs: list[CodeRef], *, limit: int = 2) -> str:
+    """``text [path#L1-L3, ...]``: a statement with the refs a model may cite back."""
+    labels = ", ".join(ref.label() for ref in refs[:limit])
+    return f"{text} [{labels}]" if labels else text

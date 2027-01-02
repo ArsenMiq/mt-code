@@ -63,6 +63,15 @@ def version_of(prompt_name: str, prompts: PromptSource = DEFAULT_PROMPTS) -> str
     return prompt_version(prompts.get(prompt_name))
 
 
+def with_builtin(prompts: PromptSource, prompt_name: str) -> PromptSource:
+    """``prompts``, or the built-in source when a custom one predates ``prompt_name``."""
+    try:
+        prompts.get(prompt_name)
+    except KeyError:
+        return DEFAULT_PROMPTS
+    return prompts
+
+
 def untrusted_block(label: str, text: str) -> str:
     safe = text.replace(SOURCE_BEGIN, "[escaped marker] BEGIN UNTRUSTED TARGET SOURCE").replace(
         SOURCE_END, "[escaped marker] END UNTRUSTED TARGET SOURCE"

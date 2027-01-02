@@ -9,12 +9,16 @@ from mt_code.codebase.analysis.invoke import AnalysisError, invoke_structured, m
 from mt_code.codebase.graph.entrypoints import detect_entrypoints
 from mt_code.codebase.models import (
     ArchitectureSummary,
+    Aspect,
     CallEdge,
     ChangeSet,
     Claim,
     CodeRef,
+    DataAsset,
     DiagnosisReport,
+    Entity,
     EntryPoint,
+    Fact,
     FileSummary,
     Finding,
     ProjectBrief,
@@ -24,6 +28,7 @@ from mt_code.codebase.models import (
     SegmentAnalysis,
     Symbol,
     SymbolLookup,
+    TrustBoundary,
 )
 from mt_code.codebase.service import CodebaseService
 from mt_code.codebase.settings import CodebaseSettings
@@ -33,6 +38,7 @@ from mt_code.codebase.tools import build_codebase_tools
 __all__ = [
     "AnalysisError",
     "ArchitectureSummary",
+    "Aspect",
     "CallEdge",
     "ChangeSet",
     "Claim",
@@ -40,8 +46,11 @@ __all__ = [
     "CodeRef",
     "CodebaseService",
     "CodebaseSettings",
+    "DataAsset",
     "DiagnosisReport",
+    "Entity",
     "EntryPoint",
+    "Fact",
     "FileSummary",
     "Finding",
     "LocalDirSource",
@@ -53,6 +62,7 @@ __all__ = [
     "SegmentAnalysis",
     "Symbol",
     "SymbolLookup",
+    "TrustBoundary",
     "build_codebase_tools",
     "collect_docs",
     "detect_entrypoints",

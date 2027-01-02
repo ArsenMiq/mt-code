@@ -11,8 +11,8 @@ otherwise.
 
 Indexing, search, and deterministic maps run with no model. Pass a model
 to `CodebaseService` to enable `ask`, `diagnose` and `summarize`. From
-Python, `seed()` uses it only when `seed_llm_enabled` is true (the default
-is false); the CLI turns that on whenever it has a model.
+Python, `seed()` uses it whenever one is set: `seed_llm_enabled` defaults to
+true (`MT_CODE_SEED_LLM=false` turns it off for a structural, model-free map).
 
 Python indexing works without extras. `pip install mt-code[codebase]` adds
 tree-sitter, grep-ast, and watchfiles for other languages and evented
@@ -29,7 +29,7 @@ Runnable examples and a usage guide are in [`examples/`](../examples/README.md).
 | `watch(...)` | Async iterator of `ChangeSet` (debounce default 1500 ms) |
 | `resource_map()` | Cached `ResourceMap` or `None` |
 | `features()` | Compact dict: languages, entry points, roles, coverage |
-| `relevant_code(query, k=10)` | Ranked definition `CodeRef`s |
+| `relevant_code(query, k=10)` | Ranked definition `CodeRef`s, plus up to `k // 2` line windows of docs, data and config files whose text or stated entities match |
 | `repo_map(focus_terms, focus_paths, max_tokens)` | PageRank-style outline string |
 | `read_file` / `read_lines` / `read_until` / `read_from` / `read_symbol` / `outline` / `context_view` | Guarded reads with line refs |
 | `search_text` | Regex over eligible files |
@@ -37,8 +37,8 @@ Runnable examples and a usage guide are in [`examples/`](../examples/README.md).
 | `ask(question, k=8)` | Answer from the most relevant code and the README |
 | `diagnose(areas=None)` | Review risky code; returns a `DiagnosisReport` with cited findings |
 | `diagnosis_areas(limit)` / `estimate_seed()` | What `diagnose` / `seed` would send; no model calls |
-| `summarize(paths)` | Summarize files the seed skipped |
-| `analyse(refs, question)` | Segment Q&A; claims must cite resolving refs |
+| `summarize(paths)` | Summarize files the seed skipped, code or not |
+| `analyse(refs, question, follow_ups=1)` | Segment Q&A; claims must cite resolving refs. A low-confidence answer (< 0.6) is asked once more with the code it named to read next |
 | `events(...)` | Seed / refresh / analysis log |
 | `close()` | Close the SQLite index |
 
@@ -48,13 +48,21 @@ Runnable examples and a usage guide are in [`examples/`](../examples/README.md).
 ## Resource map and system map
 
 `ResourceMap` (stored as `resource_map.json` + `resource_map.md` next to
-`index.sqlite`):
+`index.sqlite`). The seed reads docs, data and config files first, each in
+full (or as a line-numbered outline above `max_data_prompt_bytes`), then
+writes the brief from them and the docs, then summarises code with the data
+files tied to each one, then the architecture, then the aspects:
 
 - `snapshot` — id, root, file count, optional git head
 - `brief` — purpose, claimed components, frameworks, run commands
-- `architecture` — overview, components, entrypoints, trust boundaries,
-  open questions
-- `files` / `directories` — summaries with roles
+- `architecture` — overview, components, entrypoints, main workflow, trust
+  boundaries (`boundaries` with refs; `trust_boundaries` keeps the plain
+  descriptions), `data_assets` with refs, open questions
+- `files` / `directories` — summaries with roles; docs, data and config files
+  also carry `entities` and `facts` (each citing lines) and `relates_to`
+- `aspects` — sections the model chose for this repository (`name`,
+  `definition`, `items` each citing refs); items without a resolvable ref are
+  dropped, and the map has none if the model gave nothing usable
 - `entrypoints` — detected kinds (`http_route`, `agent_tool`,
   `console_script`, …)
 - `coverage` — summarized / cached / fallback / skipped / failed counts
@@ -73,12 +81,15 @@ Runnable examples and a usage guide are in [`examples/`](../examples/README.md).
 | `max_read_lines` | 400 |
 | `max_search_hits` | 50 |
 | `max_seed_files` | 150 (`MT_CODE_MAX_SEED_FILES`) |
-| `max_seed_tokens` | 400000 (`MT_CODE_MAX_SEED_TOKENS`) |
+| `max_seed_tokens` | 400000 (`MT_CODE_MAX_SEED_TOKENS`), shared by data and code files |
+| `max_seed_data_files` | 100 (`MT_CODE_MAX_SEED_DATA_FILES`): docs, data and config files summarised by the model |
+| `max_data_prompt_bytes` | 48 KiB; larger non-code files are sent as an outline |
+| `seed_llm_enabled` | true (`MT_CODE_SEED_LLM`) |
 | `max_seed_dirs` | 60 |
 | `max_diagnosis_areas` | 12 |
 | `concurrency` | 4 (`MT_CODE_CONCURRENCY`) |
-| `max_doc_files` | 8 |
-| `max_docs_chars` | 24000 |
+| `max_doc_files` | 16 |
+| `max_docs_chars` | 48000 |
 | `max_tree_entries` | 300 |
 | `repo_map_tokens` | 1024 |
 | `llm_timeout_s` | 120 (`LLM_TIMEOUT_S`); applies to every model call, 0 disables it |

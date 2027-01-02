@@ -53,6 +53,13 @@ def _tree(resource_map: ResourceMap) -> list[str]:
             out.append(f"  - Note: {_one_line(summary.developer_note)}")
         if summary.security_note:
             out.append(f"  - Security: {_one_line(summary.security_note)}")
+        if summary.entities:
+            names = ", ".join(f"`{_one_line(e.name)}`" for e in summary.entities[:12])
+            out.append(f"  - Defines: {names}")
+        out.extend(
+            f"  - {_one_line(fact.statement)} {' '.join(_link(r) for r in fact.refs[:2])}"
+            for fact in summary.facts[:5]
+        )
         return out
 
     def walk(node: str, depth: int) -> None:
@@ -134,14 +141,39 @@ def map_blocks(resource_map: ResourceMap) -> dict[str, list[str]]:
         if len(resource_map.entrypoints) > 40:
             out.append(f"- … {len(resource_map.entrypoints) - 40} more")
         blocks["entrypoints"] = [*out, ""]
+    # Boundaries with refs replace the plain list when the model cited code for them.
+    boundaries = [
+        f"{_one_line(b.description)} {' '.join(_link(r) for r in b.refs)}".rstrip()
+        for b in arch.boundaries
+    ] or arch.trust_boundaries
+    assets = [
+        f"**{_one_line(a.name)}** — {_one_line(a.description)} "
+        f"{' '.join(_link(r) for r in a.refs)}".rstrip()
+        for a in arch.data_assets
+    ]
     for key, heading, items in (
         ("integrations", "External integrations", arch.external_integrations),
-        ("trust_boundaries", "Trust boundaries", arch.trust_boundaries),
+        ("trust_boundaries", "Trust boundaries", boundaries),
+        ("data_assets", "Data assets", assets),
         ("open_questions", "Open questions", arch.open_questions),
     ):
         if items:
             blocks[key] = [f"### {heading}", "", *(f"- {_one_line(i)}" for i in items), ""]
     return blocks
+
+
+def _aspects(resource_map: ResourceMap) -> list[str]:
+    if not resource_map.aspects:
+        return []
+    out = ["## Aspects", ""]
+    for aspect in resource_map.aspects:
+        out += [f"### {_heading(aspect.name)}", "", f"_{_one_line(aspect.definition)}_", ""]
+        out += [
+            f"- {_one_line(item.statement)} {' '.join(_link(r) for r in item.refs)}".rstrip()
+            for item in aspect.items
+        ]
+        out.append("")
+    return out
 
 
 def _map_sections(resource_map: ResourceMap) -> list[str]:
@@ -183,6 +215,7 @@ def render_markdown(resource_map: ResourceMap, title: str) -> str:
         + f" · model `{resource_map.architecture.provenance.model}`",
         "",
         *_map_sections(resource_map),
+        *_aspects(resource_map),
     ]
     out += [
         "## Coverage",

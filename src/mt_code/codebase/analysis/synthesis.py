@@ -7,7 +7,7 @@ import json
 from collections import Counter
 from typing import Any
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
 
 from mt_code.codebase.analysis import fallback
 from mt_code.codebase.analysis.invoke import (
@@ -23,11 +23,13 @@ from mt_code.codebase.models import (
     ArchitectureSummary,
     CodeRef,
     Component,
+    DataAsset,
     DirectorySummary,
     EntryPoint,
     FileSummary,
     ProjectBrief,
     Provenance,
+    TrustBoundary,
     WorkflowStep,
 )
 from mt_code.llm import Chat, PromptSource
@@ -78,19 +80,43 @@ class StepDraft(BaseModel):
     refs: list[RefDraft] = []
 
 
+class BoundaryDraft(BaseModel):
+    description: str
+    refs: list[RefDraft] = []
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_strings(cls, value: Any) -> Any:
+        return {"description": value} if isinstance(value, str) else value
+
+
+class AssetDraft(BaseModel):
+    name: str
+    description: str = ""
+    refs: list[RefDraft] = []
+
+
 class ArchitectureDraft(BaseModel):
     overview: str = ""
     components: list[ComponentDraft] = []
     entrypoints: list[RefDraft] = []
     main_workflow: list[StepDraft] = []
     external_integrations: list[str] = []
-    trust_boundaries: list[str] = []
+    trust_boundaries: list[BoundaryDraft] = []
+    data_assets: list[AssetDraft] = []
     open_questions: list[str] = []
 
-    @field_validator("external_integrations", "trust_boundaries", "open_questions", mode="before")
+    @field_validator("external_integrations", "open_questions", mode="before")
     @classmethod
     def _lists(cls, value: object) -> list[str]:
         return _str_list(value)
+
+    @field_validator("trust_boundaries", "data_assets", mode="before")
+    @classmethod
+    def _items(cls, value: object) -> list[object]:
+        if value is None:
+            return []
+        return value if isinstance(value, list) else [value]
 
 
 # --------------------------------------------------------------------------- #
@@ -220,7 +246,17 @@ def architecture_from_draft(
         entrypoints=resolver.resolve_all(draft.entrypoints),
         main_workflow=sorted(steps, key=lambda s: s.order),
         external_integrations=draft.external_integrations,
-        trust_boundaries=draft.trust_boundaries,
+        trust_boundaries=[b.description for b in draft.trust_boundaries if b.description.strip()],
+        boundaries=[
+            TrustBoundary(description=b.description, refs=resolver.resolve_all(b.refs))
+            for b in draft.trust_boundaries
+            if b.description.strip()
+        ],
+        data_assets=[
+            DataAsset(name=a.name, description=a.description, refs=refs)
+            for a in draft.data_assets
+            if a.name.strip() and (refs := resolver.resolve_all(a.refs))
+        ],
         open_questions=draft.open_questions,
         provenance=provenance,
     )

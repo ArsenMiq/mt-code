@@ -21,6 +21,13 @@ def _int_env(key: str, default: int, *aliases: str) -> int:
     return int(raw) if raw else default
 
 
+def _bool_env(key: str, default: bool, *aliases: str) -> bool:
+    raw = _env(key, *aliases).lower()
+    if not raw:
+        return default
+    return raw not in {"0", "false", "no", "off"}
+
+
 def _default_storage_dir() -> Path:
     configured = _env("MT_CODE_DIR", "MONAT_CODEBASE_DIR")
     return Path(configured).expanduser() if configured else Path.home() / ".mt-code" / "codebase"
@@ -42,12 +49,16 @@ class CodebaseSettings:
     max_seed_dirs: int = 60
     # Files a diagnosis reviews, one model call each.
     max_diagnosis_areas: int = 12
-    # Assessment grounding defaults this off and performs detailed LLM analysis
-    # just in time. The standalone code-map CLI may opt in explicitly.
-    seed_llm_enabled: bool = False
+    # The seed summarises with the model whenever one is configured; set false (or
+    # MT_CODE_SEED_LLM=false) for a structural, model-free map.
+    seed_llm_enabled: bool = True
+    # Docs, data and config files summarised by the model at seed, read before code.
+    max_seed_data_files: int = 100
+    # Non-code files above this are sent as a structural outline instead of full text.
+    max_data_prompt_bytes: int = 48 * 1024
     concurrency: int = 4
-    max_doc_files: int = 8
-    max_docs_chars: int = 24_000
+    max_doc_files: int = 16
+    max_docs_chars: int = 48_000
     max_tree_entries: int = 300
     repo_map_tokens: int = 1024
     architecture_top_symbols: int = 40
@@ -70,6 +81,14 @@ class CodebaseSettings:
             ),
             concurrency=_int_env(
                 "MT_CODE_CONCURRENCY", base.concurrency, "MONAT_CODEBASE_CONCURRENCY"
+            ),
+            seed_llm_enabled=_bool_env(
+                "MT_CODE_SEED_LLM", base.seed_llm_enabled, "MONAT_CODEBASE_SEED_LLM"
+            ),
+            max_seed_data_files=_int_env(
+                "MT_CODE_MAX_SEED_DATA_FILES",
+                base.max_seed_data_files,
+                "MONAT_CODEBASE_MAX_SEED_DATA_FILES",
             ),
             llm_timeout_s=llm_timeout_s,
         )

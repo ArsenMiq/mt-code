@@ -95,6 +95,63 @@ class FakeCodeModel:
         }
 
     @staticmethod
+    def _data_summary(context: dict, human: str) -> dict:
+        del human
+        path = context["file"]["path"]
+        return {
+            "description": f"Fake data summary of {path}.",
+            "role": "documentation" if path.endswith(".md") else "configuration",
+            "entities": [
+                {
+                    "name": "sample-app",
+                    "type": "command",
+                    "refs": [{"path": path, "start_line": 1, "end_line": 1}],
+                },
+                {
+                    "name": "ghost",
+                    "type": "bogus",
+                    "refs": [{"path": "ghost.md", "start_line": 1, "end_line": 1}],
+                },
+            ],
+            "facts": [
+                {
+                    "statement": "Stated on line 1.",
+                    "refs": [{"path": path, "start_line": 1, "end_line": 1}],
+                }
+            ],
+            "relates_to": ["src/sample_app/api.py", "does/not/exist.py"],
+            "security_note": None,
+        }
+
+    @staticmethod
+    def _aspects(context: dict, human: str) -> dict:
+        del human
+        first = context["files"][0]["path"]
+        return {
+            "aspects": [
+                {
+                    "name": "Entry",
+                    "definition": "Where requests come in.",
+                    "items": [
+                        {
+                            "text": "Grounded item.",
+                            "refs": [{"path": first, "start_line": 1, "end_line": 1}],
+                        },
+                        {
+                            "text": "Ungrounded item.",
+                            "refs": [{"path": "ghost.py", "start_line": 1, "end_line": 1}],
+                        },
+                    ],
+                },
+                {
+                    "name": "Empty",
+                    "definition": "Nothing cited.",
+                    "items": [{"text": "x", "refs": []}],
+                },
+            ]
+        }
+
+    @staticmethod
     def _file_summary(context: dict, human: str) -> dict:
         del human
         path = context["file"]["path"]

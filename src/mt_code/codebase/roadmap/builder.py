@@ -13,6 +13,13 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from mt_code.codebase.analysis import fallback
+from mt_code.codebase.analysis.aspects import map_aspects
+from mt_code.codebase.analysis.data_summary import PROMPT as DATA_PROMPT
+from mt_code.codebase.analysis.data_summary import (
+    estimate_data_tokens,
+    fallback_data_summary,
+    summarize_data_file,
+)
 from mt_code.codebase.analysis.docs_digest import PROMPT as DOCS_PROMPT
 from mt_code.codebase.analysis.docs_digest import (
     collect_docs,
@@ -34,7 +41,7 @@ from mt_code.codebase.analysis.invoke import (
     version_of,
 )
 from mt_code.codebase.analysis.narrative import map_narrative
-from mt_code.codebase.analysis.refs import RefResolver
+from mt_code.codebase.analysis.refs import RefResolver, cited
 from mt_code.codebase.analysis.synthesis import (
     ARCHITECTURE_PROMPT,
     DIRECTORY_PROMPT,
@@ -50,6 +57,7 @@ from mt_code.codebase.graph.entrypoints import detect_entrypoints
 from mt_code.codebase.graph.ranking import Ranking, rank_codebase, security_sink_weights
 from mt_code.codebase.graph.repomap import render_repo_map
 from mt_code.codebase.index.languages import is_code
+from mt_code.codebase.index.store import IndexStore
 from mt_code.codebase.models import (
     ArchitectureSummary,
     CodeRef,
@@ -68,6 +76,7 @@ from mt_code.reporting import render_markdown
 
 if TYPE_CHECKING:
     from mt_code.codebase.service import CodebaseService
+    from mt_code.llm import Chat
 
 log = get_logger("codebase.seed")
 
@@ -226,6 +235,108 @@ class FileSelection:
     tokens: int = 0
 
 
+@dataclass
+class DataSelection:
+    """Which docs, data and config files a seed reuses, sends to the model, or describes."""
+
+    records: dict[str, FileRecord] = field(default_factory=dict)
+    texts: dict[str, str] = field(default_factory=dict)
+    cached: dict[str, FileSummary] = field(default_factory=dict)
+    chosen: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    tokens: int = 0
+
+
+_DATA_ORDER = {"documentation": 0, "configuration": 1, "prompt": 1, "data": 2}
+
+
+def _data_priority(record: FileRecord, text: str) -> tuple[int, int, str]:
+    role = fallback.guess_role(record.path, record.language, text, set())
+    readme = PurePosixPath(record.path).stem.upper() == "README"
+    depth = record.path.count("/")
+    return (0 if readme else 1 + _DATA_ORDER.get(role, 3), depth, record.path)
+
+
+def _select_data_files(service: CodebaseService, *, force: bool) -> DataSelection:
+    """Every eligible non-code file: docs first, then config, then data, within the budget."""
+    store, settings = service.store, service.settings
+    use_model = service.model is not None and settings.seed_llm_enabled
+    cache_model = model_id(service.model) if use_model else None
+    version = version_of(DATA_PROMPT, service.prompts)
+    selection = DataSelection()
+
+    for record in store.files(eligible_only=True):
+        if is_code(record.language):
+            continue
+        text = service.load_text(record.path)
+        if text is None or not text.strip():
+            continue
+        selection.records[record.path] = record
+        selection.texts[record.path] = text
+
+    ordered = sorted(
+        selection.records.values(), key=lambda r: _data_priority(r, selection.texts[r.path])
+    )
+    for record in ordered:
+        row = store.get_summary("file", record.path)
+        if not force and _cache_valid(row, record.sha256, cache_model, version):
+            assert row is not None
+            selection.cached[record.path] = FileSummary.model_validate(row["payload"])
+            continue
+        cost = estimate_data_tokens(selection.texts[record.path], record.language, settings)
+        if (
+            use_model
+            and len(selection.chosen) < settings.max_seed_data_files
+            and selection.tokens + cost <= settings.max_seed_tokens
+        ):
+            selection.chosen.append(record.path)
+            selection.tokens += cost
+        else:
+            selection.skipped.append(record.path)
+    return selection
+
+
+def _related_data(
+    path: str, item: FileInput, data: dict[str, FileSummary], limit: int = 5
+) -> list[dict[str, Any]]:
+    """Data summaries tied to one code file: it is named by them, or names their entities."""
+    names = {symbol.name.lower() for symbol in item.symbols}
+    text = item.text.lower()
+    stem = PurePosixPath(path).stem.lower()
+    scored: list[tuple[int, str]] = []
+
+    for data_path, summary in data.items():
+        if summary.provenance.prompt_version == FALLBACK_VERSION:
+            continue
+        score = 3 if path in summary.relates_to else 0
+        score += 2 if PurePosixPath(data_path).name.lower() in text else 0
+        score += sum(
+            1 for e in summary.entities if e.name.lower() in names or stem in e.name.lower()
+        )
+        if score:
+            scored.append((score, data_path))
+
+    scored.sort(key=lambda pair: (-pair[0], pair[1]))
+    return [_data_brief(data[data_path]) for _score, data_path in scored[:limit]]
+
+
+def _language(store: IndexStore, path: str) -> str | None:
+    record = store.get_file(path)
+    return record.language if record else None
+
+
+def _data_brief(summary: FileSummary, *, facts: int = 5) -> dict[str, Any]:
+    return {
+        "path": summary.path,
+        "role": summary.role,
+        "description": summary.description,
+        "entities": [
+            cited(f"{e.name} ({e.type})" if e.type else e.name, e.refs) for e in summary.entities
+        ][:20],
+        "facts": [cited(fact.statement, fact.refs) for fact in summary.facts][:facts],
+    }
+
+
 def _rank(service: CodebaseService, entrypoints: list[EntryPoint]) -> Ranking:
     return rank_codebase(
         service.store,
@@ -235,7 +346,12 @@ def _rank(service: CodebaseService, entrypoints: list[EntryPoint]) -> Ranking:
 
 
 def _select_files(
-    service: CodebaseService, entrypoints: list[EntryPoint], ranking: Ranking, *, force: bool
+    service: CodebaseService,
+    entrypoints: list[EntryPoint],
+    ranking: Ranking,
+    *,
+    force: bool,
+    spent: int = 0,
 ) -> FileSelection:
     """Files reachable from entry points first, then by rank, within the seed budget."""
     store, settings = service.store, service.settings
@@ -248,7 +364,7 @@ def _select_files(
     reachable = _entry_reachable(service, entrypoints)
     records = [r for r in store.files(eligible_only=True) if is_code(r.language)]
     records.sort(key=lambda r: (r.path not in reachable, -ranking.files.get(r.path, 0.0), r.path))
-    selection = FileSelection()
+    selection = FileSelection(tokens=spent)
     for record in records:
         text = service.load_text(record.path)
         if text is None:
@@ -281,13 +397,80 @@ def _select_files(
 
 def estimate_seed(service: CodebaseService, *, force: bool = False) -> SeedEstimate:
     entrypoints = detect_entrypoints(service.store, service.load_text)
-    selection = _select_files(service, entrypoints, _rank(service, entrypoints), force=force)
-    return SeedEstimate(
-        files=len(selection.chosen),
-        tokens=selection.tokens,
-        cached=len(selection.cached),
-        skipped=len(selection.skipped),
+    data = _select_data_files(service, force=force)
+    selection = _select_files(
+        service, entrypoints, _rank(service, entrypoints), force=force, spent=data.tokens
     )
+    return SeedEstimate(
+        files=len(data.chosen) + len(selection.chosen),
+        tokens=selection.tokens,
+        cached=len(data.cached) + len(selection.cached),
+        skipped=len(data.skipped) + len(selection.skipped),
+    )
+
+
+async def _summarize_data_files(
+    service: CodebaseService,
+    model: Chat | None,
+    file_list: list[str],
+    coverage: Coverage,
+    counter: CallCounter,
+    *,
+    force: bool,
+) -> tuple[dict[str, FileSummary], int]:
+    """Summaries of every docs, data and config file, and the tokens their prompts took.
+
+    A file the model could not summarise, or that the budget left out, gets the structural
+    description, so each file still has a summary.
+    """
+    store, settings = service.store, service.settings
+    selection = _select_data_files(service, force=force)
+    mid = model_id(model)
+    version = version_of(DATA_PROMPT, service.prompts)
+    resolver = RefResolver(store)
+    sem = asyncio.Semaphore(max(1, settings.concurrency))
+    summaries = dict(selection.cached)
+    coverage.files_cached += len(selection.cached)
+    coverage.files_skipped_budget += len(selection.skipped)
+
+    async def summarize(path: str) -> None:
+        assert model is not None, "data files are selected only when a model is set"
+        record, text = selection.records[path], selection.texts[path]
+        try:
+            async with sem:
+                summary = await summarize_data_file(
+                    model,
+                    record,
+                    text,
+                    file_list=file_list,
+                    resolver=resolver,
+                    settings=settings,
+                    prompts=service.prompts,
+                    counter=counter,
+                )
+        except Exception as exc:  # one failed file must not stop the seed
+            log.warning("Data summary for %s fell back: %s", path, exc)
+            summaries[path] = fallback_data_summary(record, text, mid)
+            coverage.files_failed += 1
+            return
+        summaries[path] = summary
+        store.put_summary(
+            "file",
+            path,
+            summary.model_dump(mode="json"),
+            source_hash=record.sha256,
+            model=mid,
+            prompt_version=version,
+        )
+        coverage.files_summarized += 1
+
+    await asyncio.gather(*(summarize(path) for path in selection.chosen))
+
+    for path in selection.skipped:
+        summaries[path] = fallback_data_summary(selection.records[path], selection.texts[path], mid)
+        coverage.files_fallback += 1
+    coverage.invalid_refs += resolver.invalid
+    return summaries, selection.tokens
 
 
 async def build_resource_map(service: CodebaseService, *, force: bool = False) -> ResourceMap:
@@ -314,11 +497,21 @@ async def build_resource_map(service: CodebaseService, *, force: bool = False) -
     file_list = _file_list(eligible, ranking, settings.max_tree_entries)
     sem = asyncio.Semaphore(max(1, settings.concurrency))
 
-    # 1. README / docs / manifests first --------------------------------------
+    # 1. Docs, data and config files, each read in full -----------------------
+    data, data_tokens = await _summarize_data_files(
+        service, model, file_list, coverage, counter, force=force
+    )
+    data_briefs = [
+        _data_brief(summary, facts=3)
+        for path, summary in sorted(data.items())
+        if summary.provenance.prompt_version != FALLBACK_VERSION
+    ][:40]
+
+    # 2. README / docs / manifests, with what those files state -----------------
     docs = collect_docs(store, load, settings)
-    dh = docs_hash(docs)
+    dh = payload_hash([docs_hash(docs), data_briefs])
     modules = sorted({edge.module for edge in store.all_imports()})
-    brief_version = version_of(DOCS_PROMPT, prompts) if docs else FALLBACK_VERSION
+    brief_version = version_of(DOCS_PROMPT, prompts) if docs or data_briefs else FALLBACK_VERSION
     row = store.get_summary("brief", "")
     if not force and _cache_valid(row, dh, cache_model, brief_version):
         assert row is not None
@@ -332,8 +525,9 @@ async def build_resource_map(service: CodebaseService, *, force: bool = False) -
             counter=counter,
             timeout_s=settings.llm_timeout_s,
             prompts=prompts,
+            file_summaries=data_briefs,
         )
-        if from_model or not docs:
+        if from_model or not (docs or data_briefs):
             store.put_summary(
                 "brief",
                 "",
@@ -345,13 +539,13 @@ async def build_resource_map(service: CodebaseService, *, force: bool = False) -
     else:
         brief = fallback_brief(docs, modules, mid)
 
-    # 2. File summaries, ranked and budgeted ----------------------------------
+    # 3. Code file summaries, ranked and budgeted ------------------------------
     file_version = version_of(FILE_PROMPT, prompts)
-    selection = _select_files(service, entrypoints, ranking, force=force)
+    selection = _select_files(service, entrypoints, ranking, force=force, spent=data_tokens)
     inputs, to_summarize, skipped = selection.inputs, selection.chosen, selection.skipped
-    files = dict(selection.cached)
-    coverage.files_cached = len(files)
-    coverage.files_skipped_budget = len(skipped)
+    files = {**data, **selection.cached}
+    coverage.files_cached += len(selection.cached)
+    coverage.files_skipped_budget += len(skipped)
 
     selected = set(to_summarize)
     deps = {
@@ -384,6 +578,7 @@ async def build_resource_map(service: CodebaseService, *, force: bool = False) -
                     settings=settings,
                     prompts=prompts,
                     counter=counter,
+                    related_data=_related_data(path, item, data),
                 )
             files[path] = summary
             store.put_summary(
@@ -411,7 +606,7 @@ async def build_resource_map(service: CodebaseService, *, force: bool = False) -
         coverage.files_fallback += 1
 
     for record in eligible:
-        if is_code(record.language):
+        if is_code(record.language) or record.path in files:
             continue
         text = load(record.path) or ""
         files[record.path] = FileSummary(
@@ -520,6 +715,23 @@ async def build_resource_map(service: CodebaseService, *, force: bool = False) -
             for e in order_entrypoints(entrypoints, ranking)[:30]
         ],
         "top_definitions": top_definitions,
+        # Every summarised file, docs and data first: the map must tie them together.
+        "data_files": [
+            _data_brief(summary)
+            for _path, summary in sorted(files.items())
+            if not is_code(_language(store, summary.path))
+            and summary.provenance.prompt_version != FALLBACK_VERSION
+        ][:40],
+        "files": [
+            {
+                "path": f.path,
+                "role": f.role,
+                "summary": f.description,
+                **({"security_note": f.security_note} if f.security_note else {}),
+            }
+            for f in sorted(files.values(), key=lambda f: (-ranking.files.get(f.path, 0.0), f.path))
+            if is_code(_language(store, f.path))
+        ][:80],
         "call_paths": [
             [
                 {
@@ -587,7 +799,7 @@ async def build_resource_map(service: CodebaseService, *, force: bool = False) -
         )
 
     # 5. Persist --------------------------------------------------------------
-    store.prune_summaries("file", {r.path for r in eligible if is_code(r.language)})
+    store.prune_summaries("file", {r.path for r in eligible})
     store.prune_summaries("directory", set(all_dirs))
     resource_map = ResourceMap(
         snapshot=snapshot,
@@ -605,6 +817,16 @@ async def build_resource_map(service: CodebaseService, *, force: bool = False) -
         },
     )
     # A structural architecture means the model gave nothing to build on.
+    if not architecture.is_fallback and model is not None:
+        resource_map.aspects = await map_aspects(
+            model,
+            resource_map,
+            store=store,
+            prompts=prompts,
+            timeout_s=settings.llm_timeout_s,
+            counter=counter,
+            force=force,
+        )
     if not architecture.is_fallback:
         resource_map.narrative = await map_narrative(
             model,

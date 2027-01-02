@@ -6,6 +6,7 @@ import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from typing import Any
 
 from pydantic import BaseModel, field_validator
 
@@ -43,6 +44,8 @@ _MANIFESTS = (
     "compose.yaml",
 )
 _PRIORITY_DOCS = ("ARCHITECTURE", "DESIGN", "OVERVIEW", "AGENTS", "CONTRIBUTING")
+_DOC_DIRS = {"docs", "doc", "documentation"}
+_DOC_LANGUAGES = {"markdown", "rst", "text"}
 
 
 @dataclass(frozen=True)
@@ -90,9 +93,13 @@ def collect_docs(store: IndexStore, load: TextLoader, settings: CodebaseSettings
     docs_dir = sorted(
         p
         for p in records
-        if depth(p) == 1
-        and PurePosixPath(p).parts[0].lower() in {"docs", "doc", "documentation"}
-        and records[p].language in {"markdown", "rst"}
+        if depth(p) >= 1
+        and records[p].language in _DOC_LANGUAGES
+        and p not in readmes
+        and (
+            PurePosixPath(p).parts[0].lower() in _DOC_DIRS
+            or PurePosixPath(p).stem.upper() in {"README", *_PRIORITY_DOCS}
+        )
     )
     top_docs = sorted(
         (
@@ -105,12 +112,26 @@ def collect_docs(store: IndexStore, load: TextLoader, settings: CodebaseSettings
         ),
         key=lambda p: _PRIORITY_DOCS.index(PurePosixPath(p).stem.upper()),
     )
-    docs_dir.sort(key=lambda p: (PurePosixPath(p).stem.upper() not in {"README", "INDEX"}, p))
+    docs_dir.sort(
+        key=lambda p: (depth(p), PurePosixPath(p).stem.upper() not in {"README", "INDEX"}, p)
+    )
+    # Markdown anywhere else in the tree still documents the system; it comes last.
+    other_docs = sorted(
+        (
+            p
+            for p in records
+            if records[p].language in {"markdown", "rst"}
+            and p not in readmes
+            and p not in top_docs
+            and p not in docs_dir
+        ),
+        key=lambda p: (depth(p), p),
+    )
     manifests = [p for p in records if depth(p) <= 1 and PurePosixPath(p).name in _MANIFESTS]
     manifests.sort(key=lambda p: (depth(p), _MANIFESTS.index(PurePosixPath(p).name)))
 
     ordered: list[tuple[str, str]] = [(p, "readme") for p in readmes[:1]]
-    for path in [*top_docs, *docs_dir]:
+    for path in [*top_docs, *docs_dir, *other_docs]:
         if len(ordered) >= settings.max_doc_files:
             break
         ordered.append((path, "doc"))
@@ -161,16 +182,24 @@ async def digest_docs(
     prompts: PromptSource,
     timeout_s: float,
     counter: CallCounter | None = None,
+    file_summaries: list[dict[str, Any]] | None = None,
 ) -> tuple[ProjectBrief, bool]:
-    """Return the brief and whether it came from the model (vs. the fallback)."""
+    """Return the brief and whether it came from the model (vs. the fallback).
+
+    ``file_summaries`` are the docs, data and config files already summarised; with them a
+    repository that has no README still gets a brief from what its files state.
+    """
     mid = model_id(model)
-    if not docs:
+    if not docs and not file_summaries:
         return fallback_brief(docs, modules, mid), False
+    context: dict[str, Any] = {"task": "docs_digest", "repository_files": file_list}
+    if file_summaries:
+        context["file_summaries"] = file_summaries
     try:
         draft = await invoke_structured(
             model,
             PROMPT,
-            {"task": "docs_digest", "repository_files": file_list},
+            context,
             BriefDraft,
             blocks=[(f"{d.path} ({d.kind})", d.text) for d in docs],
             counter=counter,
