@@ -125,7 +125,9 @@ async def summarize_file(
     settings: CodebaseSettings,
     prompts: PromptSource,
     counter: CallCounter | None = None,
+    related_data: list[dict[str, Any]] | None = None,
 ) -> FileSummary:
+    """``related_data``: summaries of the docs, data and config files tied to this file."""
     mode, source = prompt_source(item, settings)
     context = {
         "task": "file_summary",
@@ -139,6 +141,7 @@ async def summarize_file(
             "detected_entrypoints": sorted(item.entry_kinds),
         },
         "imported_file_summaries": imported,
+        "related_data_files": related_data or [],
         "repository_files": file_list,
         "source_mode": mode,
     }

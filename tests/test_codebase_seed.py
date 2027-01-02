@@ -13,7 +13,10 @@ async def test_seed_builds_brief_summaries_and_architecture(service_factory, fak
     service = service_factory(fake_model)
     resource_map = await service.seed()
 
-    assert fake_model.calls[0] == "docs_digest"
+    # Docs, data and config files are read first; the brief is written from them.
+    data_calls = fake_model.calls.count("data_summary")
+    assert data_calls and set(fake_model.calls[:data_calls]) == {"data_summary"}
+    assert fake_model.calls[data_calls] == "docs_digest"
     assert resource_map.brief.purpose == "Customer support assistant (fake brief)."
     assert "README.md" in resource_map.brief.sources
     files = {f.path: f for f in resource_map.files}
@@ -87,7 +90,8 @@ async def test_model_change_invalidates_cache(service_factory, fake_model):
 
 
 async def test_budget_skips_lowest_ranked_files(service_factory, fake_model):
-    service = service_factory(fake_model, max_seed_files=2)
+    # Code files have their own cap; docs and data files are left out here.
+    service = service_factory(fake_model, max_seed_files=2, max_seed_data_files=0)
     resource_map = await service.seed()
     assert resource_map.coverage.files_summarized == 2
     assert resource_map.skipped
@@ -116,7 +120,7 @@ async def test_invalid_reply_is_retried_with_the_error(service_factory):
 
 
 async def test_failed_summaries_fall_back_and_are_not_cached(service_factory):
-    failing = FakeCodeModel(fail_tasks=frozenset({"file_summary"}))
+    failing = FakeCodeModel(fail_tasks=frozenset({"file_summary", "data_summary"}))
     service = service_factory(failing)
     resource_map = await service.seed()
     assert resource_map.coverage.files_failed >= 7

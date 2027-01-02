@@ -15,6 +15,8 @@ from typing import Any
 from mt_code.codebase.access.guard import CodeAccessError, PathGuard
 from mt_code.codebase.access.reader import CodeReader
 from mt_code.codebase.access.search import CodeSearch
+from mt_code.codebase.analysis.data_summary import PROMPT as DATA_PROMPT
+from mt_code.codebase.analysis.data_summary import fallback_data_summary, summarize_data_file
 from mt_code.codebase.analysis.docs_digest import collect_docs, fallback_brief
 from mt_code.codebase.analysis.file_summary import FileInput, fallback_summary, summarize_file
 from mt_code.codebase.analysis.invoke import (
@@ -66,6 +68,11 @@ log = get_logger("codebase.service")
 # A path-like token with a file extension, as a question names a file it wants read.
 _FILE_NAME = re.compile(r"[\w./-]+\.(?:ya?ml|json|toml|ini|cfg|md|txt|py|js|ts)\b", re.IGNORECASE)
 _MAX_NAMED_FILES = 3
+# Lines around a matching line of a docs/data file, so the reader sees its context.
+_CONTENT_PAD = 12
+# A low-confidence answer is asked again once with the code it said to read next.
+_FOLLOW_UP_CONFIDENCE = 0.6
+_MAX_FOLLOW_UP_REFS = 3
 
 RefSpec = CodeRef | str
 
@@ -229,7 +236,8 @@ class CodebaseService:
         for raw in paths:
             loaded = self.guard.load(raw)
             if not is_code(loaded.record.language):
-                raise CodeAccessError(f"Only source files are summarized: {loaded.path}")
+                results.append(await self._summarize_data(loaded.record, loaded.text, file_list))
+                continue
             item = FileInput(
                 record=loaded.record,
                 text=loaded.text,
@@ -271,6 +279,34 @@ class CodebaseService:
             results.append(summary)
         self._merge_into_resource_map(results)
         return results
+
+    async def _summarize_data(
+        self, record: FileRecord, text: str, file_list: list[str]
+    ) -> FileSummary:
+        assert self.model is not None, "checked by summarize"
+        mid = model_id(self.model)
+        try:
+            summary = await summarize_data_file(
+                self.model,
+                record,
+                text,
+                file_list=file_list,
+                resolver=RefResolver(self.store),
+                settings=self.settings,
+                prompts=self.prompts,
+            )
+        except AnalysisError as exc:
+            log.warning("Summary for %s fell back: %s", record.path, exc)
+            return fallback_data_summary(record, text, mid)
+        self.store.put_summary(
+            "file",
+            record.path,
+            summary.model_dump(mode="json"),
+            source_hash=record.sha256,
+            model=mid,
+            prompt_version=version_of(DATA_PROMPT, self.prompts),
+        )
+        return summary
 
     def _merge_into_resource_map(self, summaries: list[FileSummary]) -> None:
         resource_map = self.resource_map()
@@ -317,10 +353,37 @@ class CodebaseService:
         refs: list[RefSpec],
         question: str,
         model: Chat | None = None,
+        *,
+        follow_ups: int = 1,
     ) -> SegmentAnalysis:
+        """Answer ``question`` from the given segments (code, docs, data or config).
+
+        When the answer's confidence is low and it names code worth reading next, it is
+        asked again up to ``follow_ups`` times with that code added; the more confident
+        answer is returned. Raises ``CodeAccessError`` for no refs or no model.
+        """
         if not refs:
             raise CodeAccessError("analyse needs at least one code reference")
         resolved = [self.resolve_ref(spec) for spec in refs]
+        result = await self._analyse_once(resolved, question, model)
+        if (
+            follow_ups <= 0
+            or result.confidence >= _FOLLOW_UP_CONFIDENCE
+            or not result.follow_up_refs
+        ):
+            return result
+
+        extra = [
+            ref for ref in result.follow_up_refs if not any(ref.overlaps(seen) for seen in resolved)
+        ][:_MAX_FOLLOW_UP_REFS]
+        if not extra:
+            return result
+        again = await self.analyse([*resolved, *extra], question, model, follow_ups=follow_ups - 1)
+        return again if again.confidence > result.confidence else result
+
+    async def _analyse_once(
+        self, resolved: list[CodeRef], question: str, model: Chat | None
+    ) -> SegmentAnalysis:
         segments = load_segments(self.reader, resolved, self.settings)
         hints: list[CodeRef] = []
         for segment in segments:
@@ -334,7 +397,7 @@ class CodebaseService:
         for path in {s.ref.path for s in segments} | {h.path for h in hints}:
             row = self.store.get_summary("file", path)
             if row:
-                summaries[path] = row["payload"]["description"]
+                summaries[path] = _summary_text(row["payload"])
         resource_map = self.resource_map()
         brief = resource_map.brief if resource_map else self._brief()
         counter = CallCounter()
@@ -555,13 +618,63 @@ class CodebaseService:
             bonus = 10.0 if matches_terms(ident, stems) or matches_terms(path, stems) else 1.0
             scored.append((rank * bonus, ref))
         scored.sort(key=lambda item: (-item[0], item[1].path, item[1].start_line))
+        # Docs, data and config define no symbols; they get reserved slots after the best
+        # definitions, matched on their text and on the entities their summaries name.
+        content = self._content_hits(stems, limit=max(1, k // 2))
         results: list[CodeRef] = named[:k]
+        code_slots = max(0, k - len(results) - len(content))
         for _score, ref in scored:
+            if len(results) >= len(named[:k]) + code_slots:
+                break
             if ref not in results:
                 results.append(ref)
+        for ref in content:
+            if len(results) < k and not any(ref.overlaps(seen) for seen in results):
+                results.append(ref)
+        for _score, ref in scored:
             if len(results) >= k:
                 break
+            if ref not in results:
+                results.append(ref)
         return results
+
+    def _content_hits(self, stems: set[str], *, limit: int) -> list[CodeRef]:
+        """Line windows of non-code files whose text or summary entities match the query.
+
+        A hit needs two of the query's terms (or all of them when it has fewer), so one
+        common word does not pull in every file. Best score first, then path, then line.
+        """
+        need = min(2, len(stems))
+        if not need:
+            return []
+        hits: list[tuple[int, str, int, CodeRef]] = []
+
+        for record in self.store.files(eligible_only=True):
+            if is_code(record.language):
+                continue
+            text = self.load_text(record.path)
+            if not text:
+                continue
+            best = _best_line(text, stems, need)
+            row = self.store.get_summary("file", record.path)
+            for ref, score in _summary_hits(row["payload"] if row else None, stems, need):
+                # A summary's entity or fact is curated, so it wins a tie with a raw line.
+                if best is None or score >= best[1]:
+                    best = ((ref.start_line + ref.end_line) // 2, score)
+            if best is None:
+                continue
+            line, score = best
+            total = max(1, record.lines)
+            ref = CodeRef(
+                path=record.path,
+                start_line=max(1, line - _CONTENT_PAD),
+                end_line=min(total, line + _CONTENT_PAD),
+                sha256=record.sha256,
+            )
+            hits.append((-score, record.path, ref.start_line, ref))
+
+        hits.sort(key=lambda hit: hit[:3])
+        return [hit[3] for hit in hits[:limit]]
 
     def _named_files(self, query: str) -> list[CodeRef]:
         """One whole-file ref per file the query names, which symbol ranking cannot surface.
@@ -627,3 +740,40 @@ class CodebaseService:
             "coverage": resource_map.coverage.model_dump() if resource_map else None,
             "resource_map": str(self.markdown_path) if resource_map else None,
         }
+
+
+def _matched(text: str, stems: set[str]) -> int:
+    return sum(1 for stem in stems if matches_terms(text, {stem}))
+
+
+def _best_line(text: str, stems: set[str], need: int) -> tuple[int, int] | None:
+    """The line matching the most query terms, as ``(line, score)``; ``None`` below ``need``."""
+    best: tuple[int, int] | None = None
+    for number, line in enumerate(text.splitlines(), start=1):
+        score = _matched(line, stems)
+        if score >= need and (best is None or score > best[1]):
+            best = (number, score)
+    return best
+
+
+def _summary_hits(
+    payload: dict[str, Any] | None, stems: set[str], need: int
+) -> list[tuple[CodeRef, int]]:
+    """Refs of a file summary's entities and facts that match the query terms."""
+    if not payload:
+        return []
+    hits: list[tuple[CodeRef, int]] = []
+    for item in [*payload.get("entities", []), *payload.get("facts", [])]:
+        label = item.get("name") or item.get("statement") or ""
+        score = _matched(label, stems)
+        if score < need:
+            continue
+        hits.extend((CodeRef.model_validate(ref), score) for ref in item.get("refs", [])[:1])
+    return hits
+
+
+def _summary_text(payload: dict[str, Any]) -> str:
+    """A stored file summary as one line, with the facts a docs or data file states."""
+    facts = [fact["statement"] for fact in payload.get("facts", [])][:5]
+    description = str(payload.get("description", ""))
+    return f"{description} Facts: {'; '.join(facts)}" if facts else description

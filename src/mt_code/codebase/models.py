@@ -22,6 +22,7 @@ FileRole = Literal[
     "test",
     "tooling",
     "documentation",
+    "data",
     "other",
 ]
 FILE_ROLES: tuple[str, ...] = FileRole.__args__  # type: ignore[attr-defined]
@@ -146,6 +147,21 @@ class ProjectBrief(BaseModel):
     provenance: Provenance | None = None
 
 
+class Fact(BaseModel):
+    """A statement a file makes about the system, tied to the lines that make it."""
+
+    statement: str
+    refs: list[CodeRef] = Field(default_factory=list)
+
+
+class Entity(BaseModel):
+    """A named thing a docs, data or config file defines (an account, a file, a setting)."""
+
+    name: str
+    type: str = ""
+    refs: list[CodeRef] = Field(default_factory=list)
+
+
 class FileSummary(BaseModel):
     path: str
     description: str
@@ -154,6 +170,10 @@ class FileSummary(BaseModel):
     dependencies: dict[str, str] = Field(default_factory=dict)
     developer_note: str | None = None
     security_note: str | None = None
+    # Docs, data and config files: what they define and state, and what they configure.
+    entities: list[Entity] = Field(default_factory=list)
+    facts: list[Fact] = Field(default_factory=list)
+    relates_to: list[str] = Field(default_factory=list)
     provenance: Provenance
 
     @field_validator("role", mode="before")
@@ -181,13 +201,29 @@ class WorkflowStep(BaseModel):
     refs: list[CodeRef] = Field(default_factory=list)
 
 
+class TrustBoundary(BaseModel):
+    description: str
+    refs: list[CodeRef] = Field(default_factory=list)
+
+
+class DataAsset(BaseModel):
+    """Something the running system holds (accounts, files, records, secrets) and where."""
+
+    name: str
+    description: str = ""
+    refs: list[CodeRef] = Field(default_factory=list)
+
+
 class ArchitectureSummary(BaseModel):
     overview: str = ""
     components: list[Component] = Field(default_factory=list)
     entrypoints: list[CodeRef] = Field(default_factory=list)
     main_workflow: list[WorkflowStep] = Field(default_factory=list)
     external_integrations: list[str] = Field(default_factory=list)
+    # Descriptions only, kept for existing readers; ``boundaries`` carries the refs.
     trust_boundaries: list[str] = Field(default_factory=list)
+    boundaries: list[TrustBoundary] = Field(default_factory=list)
+    data_assets: list[DataAsset] = Field(default_factory=list)
     open_questions: list[str] = Field(default_factory=list)
     provenance: Provenance
 
@@ -224,6 +260,14 @@ class Narrative(BaseModel):
     provenance: Provenance
 
 
+class Aspect(BaseModel):
+    """A section the model chose to describe this repository, each item tied to lines."""
+
+    name: str
+    definition: str
+    items: list[Fact] = Field(default_factory=list)
+
+
 class ResourceMap(BaseModel):
     snapshot: Snapshot
     brief: ProjectBrief
@@ -236,6 +280,8 @@ class ResourceMap(BaseModel):
     # Which repository files each file imports.
     imports: dict[str, list[str]] = Field(default_factory=dict)
     narrative: Narrative | None = None
+    # Repository-specific sections chosen by the model; see ``analysis.aspects``.
+    aspects: list[Aspect] = Field(default_factory=list)
 
 
 class Claim(BaseModel):
@@ -353,7 +399,10 @@ def normalize_role(value: object) -> str:
     aliases = {
         "config": "configuration",
         "model": "data_model",
-        "data": "data_model",
+        "data": "data",
+        "seed_data": "data",
+        "fixture": "data",
+        "dataset": "data",
         "schema": "data_model",
         "route": "api_route",
         "api": "api_route",
